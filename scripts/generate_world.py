@@ -238,6 +238,26 @@ def create_aruco_map(path):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def create_aruco_yaml(path):
+    rows = ["name: lep_generated", "frame_id: map", "version: 0",
+            "default_size: 0.20", "markers:"]
+    marker_id = 0
+    for iy in range(13):
+        y = -6.0 + iy
+        for ix in range(13):
+            x = -6.0 + ix
+            rows.extend([
+                f"  - id: {marker_id}",
+                "    size: 0.20",
+                "    pose:",
+                f"      x: {x:.2f}",
+                f"      y: {y:.2f}",
+                "      z: 0.0",
+            ])
+            marker_id += 1
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("generated"))
@@ -251,6 +271,7 @@ def main():
     (args.out / "ground_truth.json").write_text(
         json.dumps(layout, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     create_aruco_map(args.out / "aruco_map.txt")
+    create_aruco_yaml(args.out / "aruco_map.yaml")
     make_scene(layout).write(args.out / "line_models.world", encoding="utf-8",
                              xml_declaration=True)
     print(f"Создано: {args.out.resolve()}")

@@ -1,44 +1,58 @@
-# Инструкция для Clover 2 Dev
+# Обследование ЛЭП для Clover 2 (ROS 2 Jazzy)
 
-## Запуск штатного симулятора
+Пакет переведён с ROS 1 на ROS 2: используется ament_python, rclpy и библиотека clover2. Физические модели STL подключаются как Gazebo Sim resources. API полёта и камеры соответствует Clover 2 Dev.
 
-В Clover 2 используется ROS 2 Jazzy и сборка через colcon. В терминале Dev Container:
+## Установка в Clover 2 Dev
 
-1. Перейдите в корень workspace:
+Откройте терминал внутри Clover 2 Dev Container или VMware VM. Поместите каталог lep-inspection в ~/clover2-dev/src/lep_inspection. Из корня workspace:
 
-   cd ~/clover2-dev
+    source /opt/ros/jazzy/setup.bash
+    colcon build --symlink-install
+    source install/setup.bash
 
-2. Подключите ROS 2:
+В отдельном терминале подготовьте ресурсы моделей из корня пакета:
 
-   source /opt/ros/jazzy/setup.bash
+    cd ~/clover2-dev/src/lep_inspection
+    source setup_models.sh
 
-3. Если workspace ещё не собран или вы меняли пакеты, соберите его:
+Оставьте этот терминал открытым, чтобы GZ_SIM_RESOURCE_PATH сохранился. Скрипт распакует сетку изолятора.
 
-   colcon build --symlink-install
+## Карта и сцена
 
-4. Подключите собранные пакеты:
+Сгенерируйте вариацию:
 
-   source ./install/setup.bash
+    cd ~/clover2-dev/src/lep_inspection
+    python3 scripts/generate_world.py --out /tmp/lep_scene --seed 42
+    python3 scripts/generate_stl_world.py /tmp/lep_scene/ground_truth.json /tmp/lep_scene/line_models.world
 
-5. Запустите симулятор:
+Генератор создаёт aruco_map.yaml для Clover 2 и map txt для совместимости/просмотра. Назначьте aruco_map.yaml как map_path через clover2-settings. Используйте map как frame_id.
 
-   ros2 launch clover2_sim gz_simple.launch.py
+Для визуализации ЛЭП добавьте модели из line_models.world в world SDF, который использует clover2_sim. Сначала узнайте аргументы штатного launch-файла:
 
-Это запускает штатную сцену Clover 2.
+    ros2 launch clover2_sim gz_simple.launch.py --show-args
 
-## Важно про проект ЛЭП из этого архива
+Если launch поддерживает аргумент world, объедините SDF мира с line_models.world через scripts/merge_world.py и передайте полученный файл этому аргументу. Штатный launch запускается командой:
 
-Архив сейчас содержит ROS 1 пакет для catkin и Gazebo Classic: он использует rospy, ROS 1 интерфейсы Clover, clover_simulation и плагин gazebo_ros_camera. Поэтому пакет нельзя просто положить в ~/clover2-dev/src и собрать через colcon. Команды ROS 1 (catkin_make, roslaunch, rosrun) в Clover 2 не подходят.
+    ros2 launch clover2_sim gz_simple.launch.py
 
-Для запуска ЛЭП в Clover 2 пакет нужно перенести на ROS 2: заменить catkin на ament, rospy на rclpy, интерфейсы полёта на Clover 2 ROS 2 API, а модели и камеры подключить к Gazebo Sim. После этого пакет можно будет добавить в ~/clover2-dev/src, собрать через colcon, подключить через install/setup.bash и запускать ROS 2 launch-файлом.
+В Clover 2 включите main_camera для нижней навигации и front_camera для осмотра через clover2-settings. ROS-топики и TF штатно создаются Clover 2 camera nodes; ROS 1 xacro и gazebo_ros_camera в этом пакете удалены.
 
-До такого переноса команды generate_world.py и generate_stl_world.py создают файлы сцены, но они не подключены к штатному запуску clover2_sim. mission_node.py и web_bridge.py также не запустятся в окружении Clover 2.
+## Запуск приложения
 
-## STL-модели
+Из корня workspace после source install/setup.bash запустите обе ноды:
 
-В архив включены предоставленные модели опоры, таблички и изолятора. Изолятор хранится сжатым; setup_models.sh распаковывает его и задаёт GAZEBO_MODEL_PATH для Gazebo Classic. В Clover 2 используется Gazebo Sim, поэтому этот скрипт путей к моделям для Clover 2 не настраивает.
+    ros2 launch lep_inspection inspection.launch.py
+
+Панель: http://127.0.0.1:8080. Команды миссии доступны как ROS 2 Trigger services /mission/start, /mission/stop, /mission/kill. Результаты публикуются в /insulators (std_msgs/msg/String, JSON).
+
+## Текущее состояние
+
+Пакет переведён на ROS 2, включая поисковую миссию, PnP/TF оценку центра опоры, HSV классификацию изоляторов, управляющие сервисы и web bridge. Точность детектора и полёта нужно подтвердить в Clover 2. Файл world нужно объединить с миром, который использует clover2_sim; путь и имя аргумента зависят от установленной сборки. Видео миссии и публикация GitHub/GitLab с контактом остаются обязательными для отправки.
 
 ## Источники
 
-- [Установка Clover 2 Dev Container](https://clover2.klever-doc.tech/en/Simulator/Installation/DevContainer.html)
-- [Запуск симулятора Clover 2](https://clover2.klever-doc.tech/en/Simulator/Usage.html)
+- [Clover 2 Dev Container](https://clover2.klever-doc.tech/en/Simulator/Installation/DevContainer.html)
+- [Использование симулятора Clover 2](https://clover2.klever-doc.tech/en/Simulator/Usage.html)
+- [API автономного полёта](https://clover2.klever-doc.tech/en/Programming/AutonomousFlight/Flight.html)
+- [Камеры Clover 2](https://clover2.klever-doc.tech/en/Programming/AutonomousFlight/Camera.html)
+- [Карта ArUco Clover 2](https://clover2.klever-doc.tech/en/Setup/RPi/ArucoMap.html)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clover ROS1 inspection node. Results are derived only from camera images and TF."""
+"""ROS 2 mission node for Clover 2 Jazzy."""
 import json
 import math
 import threading
@@ -7,80 +7,153 @@ import time
 
 import cv2
 import numpy as np
-import rospy
-import tf
-from cv_bridge import CvBridge
-from clover import srv
-from sensor_msgs.msg import Image, CameraInfo
+import rclpy
+from rclpy.node import Node
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformListener
 from std_msgs.msg import String
-from std_srvs.srv import Trigger, TriggerResponse
-from mavros_msgs.srv import CommandBool
+from std_srvs.srv import Trigger
+from clover2 import Clover2
+from clover2.clients import NavigationCanceledError
+from cv_bridge import CvBridge
 
-class Inspector:
+class Mission(Node):
     def __init__(self):
-        rospy.init_node("lep_inspection")
-        self.bridge=CvBridge(); self.tf=tf.TransformListener()
-        self.K=None; self.frame="inspection_camera_optical"; self.lock=threading.RLock()
-        self.items={}; self.poles=[]; self.stop=threading.Event(); self.running=False
+        super().__init__("lep_inspection")
+        self.drone=Clover2("lep_flight_client")
+        self.pub=self.create_publisher(String,"/insulators",10)
+        self.create_service(Trigger,"/mission/start",self.start)
+        self.create_service(Trigger,"/mission/stop",self.stop)
+        self.create_service(Trigger,"/mission/kill",self.kill)
+        self.camera=self.drone.camera("front_camera")
+        self.bridge=CvBridge()
+        self.tf_buffer=Buffer()
+        self.tf_listener=TransformListener(self.tf_buffer,self)
+        self.stop_event=threading.Event()
+        self.lock=threading.RLock()
+        self.running=False
         self.killed=False
-        self.pub=rospy.Publisher("/insulators",String,queue_size=1,latch=True)
-        rospy.Subscriber("/inspection_camera/camera_info",CameraInfo,self.camera_info,queue_size=1)
-        rospy.Subscriber("/inspection_camera/image_raw",Image,self.image,queue_size=1)
-        rospy.Service("/mission/start",Trigger,self.start)
-        rospy.Service("/mission/stop",Trigger,self.stop_mission)
-        rospy.Service("/mission/kill",Trigger,self.kill)
-        self.nav=rospy.ServiceProxy("/navigate",srv.Navigate)
-        self.telemetry=rospy.ServiceProxy("/get_telemetry",srv.GetTelemetry)
-        self.land=rospy.ServiceProxy("/land",Trigger)
-        self.arm=rospy.ServiceProxy("/mavros/cmd/arming",CommandBool)
-        rospy.spin()
+        self.items={}
+        self.poles=[]
+        self._task=None
+        self.timer=self.create_timer(0.5,self.detect)
 
-    def camera_info(self,msg):
-        self.K=np.array(msg.K,dtype=np.float64).reshape(3,3); self.frame=msg.header.frame_id or self.frame
+    def start(self,request,response):
+        if self.running:
+            response.success=False; response.message="Mission already active"; return response
+        self.stop_event.clear(); self.killed=False; self.running=True
+        threading.Thread(target=self.mission,daemon=True).start()
+        response.success=True; response.message="Mission started"; return response
 
-    def image(self,msg):
-        if self.K is None: return
-        try: im=self.bridge.imgmsg_to_cv2(msg,"bgr8")
-        except Exception: return
-        hsv=cv2.cvtColor(im,cv2.COLOR_BGR2HSV)
-        mask=cv2.inRange(hsv,np.array([96,90,45]),np.array([135,255,255]))
-        contours,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
-        contours=[c for c in contours if cv2.contourArea(c)>180]
-        if not contours: return
-        c=max(contours,key=cv2.contourArea); p=cv2.approxPolyDP(c,.04*cv2.arcLength(c,True),True)
-        if len(p)!=4: return
-        pts=p.reshape(4,2).astype(np.float32)
-        sums=pts.sum(axis=1); diffs=np.diff(pts,axis=1).ravel()
-        pts=np.array([pts[np.argmin(sums)],pts[np.argmin(diffs)],pts[np.argmax(sums)],pts[np.argmax(diffs)]],np.float32)
-        obj=np.array([[-.1,-.1,0],[.1,-.1,0],[.1,.1,0],[-.1,.1,0]],np.float32)
-        ok,rvec,tvec=cv2.solvePnP(obj,pts,self.K,np.zeros(5),flags=cv2.SOLVEPNP_IPPE_SQUARE)
-        if not ok or float(tvec[2])<=0: return
-        R,_=cv2.Rodrigues(rvec); stamp=msg.header.stamp
-        try: trans,quat=self.tf.lookupTransform("aruco_map",self.frame,stamp)
-        except Exception: return
-        T=tf.transformations.quaternion_matrix(quat)[:3,:3]
-        Rm=T.dot(R); center=T.dot(tvec.reshape(3))+np.array(trans)+Rm.dot([0,.6,-.306])
-        face_yaw=math.atan2(Rm[1,2],Rm[0,2])
-        pole=self.identify(center)
-        slots={1:(.60,-.60),2:(-.60,-.60),3:(-.60,-.30),4:(.60,-.30)}
-        samples=[]
-        for n,(x,y) in slots.items():
-            uv,_=cv2.projectPoints(np.array([[x,y,0]],np.float32),rvec,tvec,self.K,np.zeros(5))
-            u,v=np.rint(uv[0,0]).astype(int); crop=hsv[max(0,v-8):v+9,max(0,u-8):u+9]
-            color=self.classify(crop)
-            if color: samples.append({"slot":n,"color":color,"state":{"black":"исправен","brown":"износ","red":"дефект"}[color]})
-        with self.lock:
-            for item in samples:
-                item.update({"pole_id":pole,"x":float(center[0]),"y":float(center[1]),"face_yaw":face_yaw})
-                self.items[(pole,item["slot"])]=item
+    def stop(self,request,response):
+        self.stop_event.set()
+        if self._task:
+            try:self._task.cancel()
+            except Exception:pass
+        response.success=True; response.message="Return and land requested"; return response
+
+    def kill(self,request,response):
+        self.killed=True; self.stop_event.set()
+        if self._task:
+            try:self._task.cancel()
+            except Exception:pass
+        try:self.drone.disarm(); response.success=True; response.message="Disarm requested"
+        except Exception as e:response.success=False; response.message=str(e)
+        return response
+
+    def navigate(self,frame_id,**kwargs):
+        self._task=self.drone.navigate(frame_id=frame_id,**kwargs)
+        try:
+            while not self.stop_event.is_set():
+                try:self._task.wait(timeout=0.25); return True
+                except TimeoutError:continue
+            self._task.cancel(); return False
+        except NavigationCanceledError:return False
+        finally:self._task=None
+
+    def mission(self):
+        home=None; airborne=False
+        try:
+            pos=self.drone.get_position("map")
+            home=(pos.x,pos.y)
+            self.drone.arm()
+            airborne=True
+            if not self.navigate("base_link",z=1.3,speed=0.4):return
+            grid=np.arange(-5.0,5.01,1.5)
+            for row,y in enumerate(grid):
+                for x in (grid if row%2==0 else grid[::-1]):
+                    if self.stop_event.is_set():break
+                    for yaw in (0.0,math.pi/2,math.pi,-math.pi/2):
+                        if not self.navigate("map",x=float(x),y=float(y),z=1.3,yaw=yaw,speed=0.5):break
+                        time.sleep(0.25)
+                if self.stop_event.is_set():break
+        except Exception as e:self.get_logger().error("Mission error: %s"%e)
+        finally:
+            if airborne and not self.killed:
+                try:
+                    self.stop_event.clear()
+                    if home:self.drone.navigate_wait("map",x=home[0],y=home[1],z=1.3,speed=0.5)
+                    self.drone.land()
+                except Exception as e:self.get_logger().error("Return/land error: %s"%e)
+            self.running=False
             self.publish()
 
+    def detect(self):
+        try:
+            msg=self.camera.get_image_msg()
+            bgr=self.bridge.imgmsg_to_cv2(msg,"bgr8")
+            info=self.camera.get_camera_info()
+            K=np.asarray(info.k,dtype=np.float64).reshape(3,3)
+            hsv=cv2.cvtColor(bgr,cv2.COLOR_BGR2HSV)
+            mask=cv2.inRange(hsv,np.array([96,90,45]),np.array([135,255,255]))
+            contours,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+            contours=[c for c in contours if cv2.contourArea(c)>180]
+            if not contours:return
+            p=cv2.approxPolyDP(max(contours,key=cv2.contourArea),3,True)
+            if len(p)!=4:return
+            pts=p.reshape(4,2).astype(np.float32)
+            order=np.argsort(pts[:,0]+pts[:,1])
+            # Use canonical image corner order for planar PnP.
+            tl=pts[order[0]]; br=pts[order[-1]]
+            rem=[q for q in pts if not np.array_equal(q,tl) and not np.array_equal(q,br)]
+            tr,bl=sorted(rem,key=lambda q:q[0],reverse=True)
+            image=np.array([tl,tr,br,bl],np.float32)
+            obj=np.array([[-.1,-.1,0],[.1,-.1,0],[.1,.1,0],[-.1,.1,0]],np.float32)
+            ok,rvec,tvec=cv2.solvePnP(obj,image,K,np.asarray(info.d),flags=cv2.SOLVEPNP_IPPE_SQUARE)
+            if not ok:return
+            tfm=self.tf_buffer.lookup_transform("map",msg.header.frame_id,Time())
+            tr=tfm.transform.translation
+            q=tfm.transform.rotation
+            x,y,z,w=q.x,q.y,q.z,q.w
+            Rmc=np.array([
+                [1-2*(y*y+z*z),2*(x*y-z*w),2*(x*z+y*w)],
+                [2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w)],
+                [2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]])
+            Rco,_=cv2.Rodrigues(rvec); Rmo=Rmc.dot(Rco)
+            center=np.array([tr.x,tr.y,tr.z])+Rmc.dot(tvec.reshape(3))+Rmo.dot([0,.6,-.306])
+            pole=self.identify(center)
+            slots={1:(.60,-.60),2:(-.60,-.60),3:(-.60,-.30),4:(.60,-.30)}
+            found=[]
+            for slot,(sx,sy) in slots.items():
+                uv,_=cv2.projectPoints(np.array([[sx,sy,0]],np.float32),rvec,tvec,K,np.asarray(info.d))
+                u,v=np.rint(uv[0,0]).astype(int)
+                crop=hsv[max(0,v-8):v+9,max(0,u-8):u+9]
+                color=self.classify(crop)
+                if color:
+                    found.append({"pole_id":pole,"x":float(center[0]),"y":float(center[1]),
+                        "slot":slot,"color":color,
+                        "state":{"black":"исправен","brown":"износ","red":"дефект"}[color]})
+            with self.lock:
+                for item in found:self.items[(pole,item["slot"])]=item
+                self.publish()
+        except Exception as e:self.get_logger().debug("Vision frame unavailable: %s"%e)
+
     def identify(self,center):
-        for p in self.poles:
-            if math.hypot(center[0]-p[1],center[1]-p[2])<.45: return p[0]
-        name="pole_%d"%(len(self.poles)+1)
-        self.poles.append((name,float(center[0]),float(center[1])))
-        return name
+        for pole,x,y in self.poles:
+            if math.hypot(center[0]-x,center[1]-y)<.45:return pole
+        pole="pole_%d"%(len(self.poles)+1)
+        self.poles.append((pole,float(center[0]),float(center[1])))
+        return pole
 
     @staticmethod
     def classify(crop):
@@ -94,63 +167,14 @@ class Inspector:
         return None
 
     def publish(self):
-        self.pub.publish(String(data=json.dumps({"mission_state":"active" if self.running else "idle","items":list(self.items.values())},ensure_ascii=False)))
+        msg=String()
+        msg.data=json.dumps({"mission_state":"active" if self.running else "idle","items":list(self.items.values())},ensure_ascii=False)
+        self.pub.publish(msg)
 
-    def start(self,_):
-        if self.running:return TriggerResponse(success=False,message="Mission already active")
-        self.stop.clear(); self.killed=False; self.running=True
-        threading.Thread(target=self.mission,daemon=True).start()
-        return TriggerResponse(success=True,message="Mission started")
+def main(args=None):
+    rclpy.init(args=args)
+    node=Mission()
+    try:rclpy.spin(node)
+    finally:node.destroy_node();rclpy.shutdown()
 
-    def stop_mission(self,_):
-        self.stop.set()
-        return TriggerResponse(success=True,message="Safe return requested")
-
-    def kill(self,_):
-        self.stop.set(); self.killed=True
-        try: result=self.arm(False)
-        except Exception as e:return TriggerResponse(success=False,message=str(e))
-        return TriggerResponse(success=bool(result.success),message="Disarm requested")
-
-    def go(self,x,y,z,yaw=float("nan"),frame="aruco_map",arm=False,ignore_stop=False):
-        self.nav(x=x,y=y,z=z,yaw=yaw,speed=.5,frame_id=frame,auto_arm=arm)
-        end=time.time()+45
-        while not rospy.is_shutdown() and time.time()<end:
-            if self.stop.is_set() and not ignore_stop: return False
-            try:
-                t=self.telemetry(frame_id="navigate_target")
-                if math.sqrt(t.x*t.x+t.y*t.y+t.z*t.z)<.22:return True
-            except Exception:pass
-            rospy.sleep(.2)
-        return False
-
-    def mission(self):
-        home=None; takeoff_started=False
-        try:
-            start=self.telemetry(frame_id="aruco_map")
-            home=(start.x,start.y)
-            takeoff_started=True
-            if not self.go(0,0,1.3,frame="body",arm=True):return
-            # Image-only raster search; no generated layout or truth data is loaded.
-            ys=np.arange(-5.0,5.01,1.5)
-            xs=np.arange(-5.0,5.01,1.5)
-            for row,y in enumerate(ys):
-                order=xs if row%2==0 else xs[::-1]
-                for x in order:
-                    if self.stop.is_set():break
-                    for yaw in (0,math.pi/2,math.pi,-math.pi/2):
-                        if not self.go(float(x),float(y),1.3,float(yaw)):break
-                        rospy.sleep(.5)
-                if self.stop.is_set():break
-        except Exception as e:rospy.logerr("Mission failed: %s",e)
-        finally:
-            if takeoff_started and not self.killed:
-                try:
-                    if home is not None:self.go(home[0],home[1],1.3,ignore_stop=True)
-                    self.land()
-                except Exception as e:rospy.logerr("Return/land failed: %s",e)
-            self.running=False
-            with self.lock:self.publish()
-
-if __name__=="__main__":
-    Inspector()
+if __name__=="__main__":main()
