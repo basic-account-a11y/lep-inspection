@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="lep_tower">
+    <static>true</static>
+    <link name="tower">
+      <visual name="tower_mesh">
+        <geometry><mesh><uri>model://lep_tower/meshes/tower.stl</uri><scale>0.001 0.001 0.001</scale></mesh></geometry>
+        <material><ambient>0.48 0.50 0.52 1</ambient><diffuse>0.48 0.50 0.52 1</diffuse></material>
+      </visual>
+    </link>
+  </model>
+</sdf>

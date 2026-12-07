@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<sdf version="1.6"><model name="lep_insulator_brown"><static>true</static><link name="mesh">
+  <visual name="brown"><geometry><mesh><uri>model://lep_insulator/meshes/isolator.stl</uri><scale>0.001 0.001 0.001</scale></mesh></geometry><material><ambient>0.34 0.13 0.035 1</ambient><diffuse>0.34 0.13 0.035 1</diffuse></material></visual>
+</link></model></sdf>

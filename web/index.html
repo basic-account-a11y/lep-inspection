@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Мониторинг ЛЭП</title>
+<style>
+body{font:16px system-ui;margin:0;background:#101722;color:#edf2f7}header,section{padding:18px;background:#1a2636;margin:12px}
+main{display:grid;grid-template-columns:1.2fr 1fr}canvas{width:100%;background:#0d1520}button{padding:10px;margin:4px}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #34445a;text-align:left}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+</style>
+<header><b>Обследование ЛЭП</b> <span id="state">Ожидание</span></header>
+<main><section><h2>Карта aruco_map</h2><canvas id="map" width="800" height="520"></canvas></section>
+<section><h2>Миссия</h2><button onclick="act('start')">Старт</button><button onclick="act('stop')">Стоп</button><button onclick="act('kill')">Kill switch</button>
+<h2>Изоляторы</h2><table><thead><tr><th>Опора</th><th>x,y</th><th>№</th><th>Цвет</th><th>Состояние</th></tr></thead><tbody id="rows"></tbody></table></section></main>
+<script>
+async function act(x){const r=await fetch('/api/'+x,{method:'POST'});const d=await r.json();if(!d.success)alert(d.message)}
+function px(v){return 400+58*v}function py(v){return 260-38*v}
+function draw(a){let c=document.getElementById('map'),g=c.getContext('2d');g.clearRect(0,0,c.width,c.height);let p={};a.forEach(r=>p[r.pole_id]=r);let q=Object.values(p).sort((x,y)=>x.x-y.x);g.strokeStyle='#91a7bc';g.lineWidth=3;
+for(let i=1;i<q.length;i++){g.beginPath();g.moveTo(px(q[i-1].x),py(q[i-1].y));g.lineTo(px(q[i].x),py(q[i].y));g.stroke()}
+q.forEach(r=>{g.fillStyle='#39a9ff';g.beginPath();g.arc(px(r.x),py(r.y),8,0,7);g.fill();g.fillStyle='white';g.fillText(r.pole_id,px(r.x)+9,py(r.y)-7)})}
+async function poll(){try{let d=await(await fetch('/api/state')).json();document.getElementById('state').textContent=d.mission_state;let b=document.getElementById('rows');b.innerHTML='';
+(d.items||[]).forEach(r=>{let t=document.createElement('tr');t.innerHTML='<td>'+r.pole_id+'</td><td>'+Number(r.x).toFixed(2)+', '+Number(r.y).toFixed(2)+'</td><td>'+r.slot+'</td><td>'+r.color+'</td><td>'+r.state+'</td>';b.appendChild(t)});draw(d.items||[])}catch(e){document.getElementById('state').textContent='Нет связи с ROS'}}
+setInterval(poll,1000);poll();
+</script></html>

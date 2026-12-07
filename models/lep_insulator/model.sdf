@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<sdf version="1.6"><model name="lep_insulator"><static>true</static><link name="mesh">
+  <visual name="unpainted"><geometry><mesh><uri>model://lep_insulator/meshes/isolator.stl</uri><scale>0.001 0.001 0.001</scale></mesh></geometry></visual>
+</link></model></sdf>

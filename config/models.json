@@ -1,0 +1,10 @@
+{
+  "note": "Gazebo model URIs used by generate_stl_world.py.",
+  "tower": "model://lep_tower",
+  "insulators": {
+    "black": "model://lep_insulator_black",
+    "brown": "model://lep_insulator_brown",
+    "red": "model://lep_insulator_red"
+  },
+  "wire": "generated as visible SDF cylinders"
+}
