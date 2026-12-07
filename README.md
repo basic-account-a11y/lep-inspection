@@ -1,43 +1,44 @@
-# Обследование ЛЭП: Clover ROS 1 / Gazebo Classic
+# Инструкция для Clover 2 Dev
 
-Пакет подключает предоставленные STL-модели. Модели сохранены в миллиметровых единицах; SDF задаёт масштаб 0.001. STL изолятора сжат gzip, чтобы он помещался в репозиторий; перед запуском Gazebo его нужно распаковать.
+## Запуск штатного симулятора
 
-## Подготовка мира
+В Clover 2 используется ROS 2 Jazzy и сборка через colcon. В терминале Dev Container:
 
-1. Склонируйте репозиторий в ~/catkin_ws/src/lep-inspection.
-2. Соберите workspace: cd ~/catkin_ws && catkin_make; source devel/setup.bash.
-3. Перейдите в каталог проекта и выполните source setup_models.sh. Скрипт распакует изолятор и добавит модели в GAZEBO_MODEL_PATH.
-4. Создайте новую сцену: python3 scripts/generate_world.py --out /tmp/lep_scene --seed 42.
-5. Создайте SDF с предоставленными STL: python3 scripts/generate_stl_world.py /tmp/lep_scene/ground_truth.json /tmp/lep_scene/line_models.world.
-6. Создайте мир маркеров Clover:
+1. Перейдите в корень workspace:
 
-   rosrun clover_simulation aruco_gen --single-model --source-world=$(rospack find clover_simulation)/resources/worlds/clover.world /tmp/lep_scene/aruco_map.txt > /tmp/lep_scene/aruco.world
+   cd ~/clover2-dev
 
-7. Объедините объекты: python3 scripts/merge_world.py /tmp/lep_scene/aruco.world /tmp/lep_scene/line_models.world /tmp/lep_scene/lep.world.
-8. Выберите lep.world в clover_simulation/launch/simulator.launch и запустите Gazebo.
+2. Подключите ROS 2:
 
-Скрипт создаёт карту 13x13 (169 маркеров) и случайную ЛЭП из трёх опор, 12 изоляторов и восьми проводов. Карта навигации и Gazebo строятся из одного файла. Параметр --seed воспроизводит сцену. ground_truth.json предназначен для ручной проверки и не должен читаться распознавателем.
+   source /opt/ros/jazzy/setup.bash
 
-## Модели
+3. Если workspace ещё не собран или вы меняли пакеты, соберите его:
 
-Используются предоставленные STL-модели. Смещение сетки изолятора по вертикали учтено в генераторе; синяя лицевая поверхность таблички добавлена в SDF отдельным слоем.
+   colcon build --symlink-install
 
-## Вторая камера
+4. Подключите собранные пакеты:
 
-Скопируйте urdf/inspection_camera.urdf.xacro в пакет описания Clover и подключите макрос внутри clover4.xacro вызовом xacro:inspection_camera. Нижнюю камеру оставьте включённой. Фронтальная камера публикует /inspection_camera/image_raw и /inspection_camera/camera_info. Перед полётом проверьте TF и изображение в RViz и rqt_image_view.
+   source ./install/setup.bash
 
-## ROS-нода и панель
+5. Запустите симулятор:
 
-После запуска Gazebo и Clover запустите в отдельных терминалах:
+   ros2 launch clover2_sim gz_simple.launch.py
 
-1. python3 scripts/mission_node.py
-2. python3 scripts/web_bridge.py
-3. Откройте http://127.0.0.1:8080
+Это запускает штатную сцену Clover 2.
 
-Нода строит поисковый маршрут по карте, определяет синюю табличку по изображению, оценивает положение её центра через PnP и TF, классифицирует цвет в окнах ожидаемых позиций изоляторов и публикует снимок состояния в /insulators как std_msgs/String с JSON. Стоп запрашивает возврат и посадку, Kill switch вызывает дизарм. Эталонный JSON не читается. Камера нужна с калиброванным camera_info и корректным TF aruco_map -> inspection_camera_optical.
+## Важно про проект ЛЭП из этого архива
 
-## Статус сдаваемого проекта
+Архив сейчас содержит ROS 1 пакет для catkin и Gazebo Classic: он использует rospy, ROS 1 интерфейсы Clover, clover_simulation и плагин gazebo_ros_camera. Поэтому пакет нельзя просто положить в ~/clover2-dev/src и собрать через colcon. Команды ROS 1 (catkin_make, roslaunch, rosrun) в Clover 2 не подходят.
 
-Видео миссии и фактический запуск в Clover VM ещё не выполнены. Алгоритм распознавания использует геометрические размеры и HSV-пороги; его точность по 12 изоляторам и допуску 0.2 м нужно подтвердить прогоном на симуляторе.
+Для запуска ЛЭП в Clover 2 пакет нужно перенести на ROS 2: заменить catkin на ament, rospy на rclpy, интерфейсы полёта на Clover 2 ROS 2 API, а модели и камеры подключить к Gazebo Sim. После этого пакет можно будет добавить в ~/clover2-dev/src, собрать через colcon, подключить через install/setup.bash и запускать ROS 2 launch-файлом.
 
-Документация интерфейсов: [симулятор](https://klever-doc.tech/ROS1/en/simulation_usage.html), [карта ArUco](https://klever-doc.tech/ROS1/en/aruco_map.html), [камеры/TF](https://clover.klever-doc.tech/en/camera_setup.html), [ROS-сервисы](https://klever-doc.tech/ROS1/en/programming.html).
+До такого переноса команды generate_world.py и generate_stl_world.py создают файлы сцены, но они не подключены к штатному запуску clover2_sim. mission_node.py и web_bridge.py также не запустятся в окружении Clover 2.
+
+## STL-модели
+
+В архив включены предоставленные модели опоры, таблички и изолятора. Изолятор хранится сжатым; setup_models.sh распаковывает его и задаёт GAZEBO_MODEL_PATH для Gazebo Classic. В Clover 2 используется Gazebo Sim, поэтому этот скрипт путей к моделям для Clover 2 не настраивает.
+
+## Источники
+
+- [Установка Clover 2 Dev Container](https://clover2.klever-doc.tech/en/Simulator/Installation/DevContainer.html)
+- [Запуск симулятора Clover 2](https://clover2.klever-doc.tech/en/Simulator/Usage.html)
